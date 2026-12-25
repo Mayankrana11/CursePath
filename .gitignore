@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Build & cache outputs
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Environment & local overrides
+.env
+.env.local
+.env.*.local
+*.local
+
+# Blender backup & temporary render files (keep exported .glb models & intro videos!)
+*.blend1
+*.blend2
+*.blend@
+tmp_*.mp4
+
+# Explicitly keep 3D models, textures, and intro media tracked in Git
+!public/assets/models/
+!public/assets/models/*.glb
+!public/assets/intro/
+!public/assets/intro/*.mp4
+!public/assets/intro/*.jpg
+!public/assets/*.png
+
+# Editors & IDEs
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS junk
+.DS_Store
+Thumbs.db
+Desktop.ini
