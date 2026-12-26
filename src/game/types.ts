@@ -1,4 +1,6 @@
-export type GameStatus = 'loading' | 'title' | 'playing' | 'paused' | 'gameover';
+import type { SkinId } from './skins';
+
+export type GameStatus = 'loading' | 'title' | 'shop' | 'playing' | 'paused' | 'gameover';
 
 export type LaneIndex = -1 | 0 | 1;
 
@@ -47,6 +49,10 @@ export interface HudSnapshot {
   newBest: boolean;
   loadProgress: number; // 0 - 100
   lastEvent: HudEventBanner | null;
+  unlockedSkins: SkinId[];
+  equippedSkin: SkinId;
+  previewSkin: SkinId;
+  purchaseFlashId: number;
 }
 
 export interface PersistedProgress {
@@ -54,4 +60,6 @@ export interface PersistedProgress {
   totalEnergy: number;
   runsPlayed: number;
   muted: boolean;
+  unlockedSkins: SkinId[];
+  equippedSkin: SkinId;
 }

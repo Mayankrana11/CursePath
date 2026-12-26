@@ -536,6 +536,75 @@ export class AudioEngine {
     osc.stop(now + 0.08);
   }
 
+  public playEquipSkin(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [440, 659.25].forEach((hz, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const t = now + idx * 0.05;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(hz, t);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      if (this.reverbSend) gain.connect(this.reverbSend);
+      osc.start(t);
+      osc.stop(t + 0.25);
+    });
+  }
+
+  public playPurchaseSuccess(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Arcane royal unlock fanfare (D minor -> resonant fifth + bright octave shimmer)
+    const notes = [293.66, 440.0, 587.33, 698.46, 880.0, 1174.66];
+    notes.forEach((hz, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const t = now + idx * 0.055;
+      const osc = this.ctx.createOscillator();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(hz, t);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.16, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      if (this.reverbSend) gain.connect(this.reverbSend);
+      osc.start(t);
+      osc.stop(t + 0.5);
+    });
+  }
+
+  public playInsufficientFunds(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [175, 130].forEach((hz, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const t = now + idx * 0.08;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(hz, t);
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 340;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.12);
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Internal Graph & Adaptive Symphony Sequencer
   // ---------------------------------------------------------------------------

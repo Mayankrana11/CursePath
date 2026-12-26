@@ -3,6 +3,7 @@ import { GameOverScreen } from './components/GameOverScreen';
 import { HUD } from './components/HUD';
 import { IntroSequence } from './components/IntroSequence';
 import { PauseMenu } from './components/PauseMenu';
+import { ShopModal } from './components/ShopModal';
 import { StartScreen } from './components/StartScreen';
 import { CursePathEngine } from './game/engine';
 import type { HudSnapshot } from './game/types';
@@ -29,6 +30,10 @@ const INITIAL_HUD: HudSnapshot = {
   newBest: false,
   loadProgress: 5,
   lastEvent: null,
+  unlockedSkins: ['default'],
+  equippedSkin: 'default',
+  previewSkin: 'default',
+  purchaseFlashId: 0,
 };
 
 export function App() {
@@ -78,8 +83,21 @@ export function App() {
         <StartScreen
           hud={hud}
           onPlay={() => engineRef.current?.startNewRun()}
+          onOpenShop={() => engineRef.current?.openShop()}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onReplayIntro={handleReplayIntro}
+        />
+      )}
+
+      {introPhase === 'done' && hud.status === 'shop' && (
+        <ShopModal
+          hud={hud}
+          onClose={() => engineRef.current?.closeShop()}
+          onSelectSkin={(id) => engineRef.current?.selectPreviewSkin(id)}
+          onBuySkin={(id) => engineRef.current?.purchaseSkin(id)}
+          onEquipSkin={(id) => engineRef.current?.equipSkin(id)}
+          onRotate={(deltaRad) => engineRef.current?.rotateShopPreview(deltaRad)}
+          onEndRotate={() => engineRef.current?.resumeShopAutoRotate()}
         />
       )}
 

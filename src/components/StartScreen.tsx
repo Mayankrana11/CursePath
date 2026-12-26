@@ -1,10 +1,12 @@
 import React from 'react';
-import { Film, Play, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { Film, Play, ShoppingBag, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { SKIN_CATALOG } from '../game/skins';
 import type { HudSnapshot } from '../game/types';
 
 interface StartScreenProps {
   hud: HudSnapshot;
   onPlay: () => void;
+  onOpenShop: () => void;
   onToggleMute: () => void;
   onReplayIntro: () => void;
 }
@@ -16,9 +18,14 @@ interface StartScreenProps {
 export const StartScreen: React.FC<StartScreenProps> = ({
   hud,
   onPlay,
+  onOpenShop,
   onToggleMute,
   onReplayIntro,
 }) => {
+  const canAffordNewSkin = SKIN_CATALOG.some(
+    (s) => !hud.unlockedSkins.includes(s.id) && hud.totalEnergy >= s.price
+  );
+
   return (
     <div className="overlay-layer overlay-interactive start-screen-3d">
       {/* Top bar: Vault Stats + Replay Intro & Audio Toggle */}
@@ -63,14 +70,37 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       {/* Screen-reader accessible title (visually rendered as grounded 3D Blender geometry in Three.js!) */}
       <h1 className="sr-only">CURSE PATH by APPOLO STUDIOS</h1>
 
-      {/* Bottom Dock: Studio attribution, Play CTA & Controls Legend */}
+      {/* Bottom Dock: Studio attribution, PLAY + SHOP CTAs & Controls Legend */}
       <div className="start-bottom-dock">
         <p className="studio-credit">APPOLO STUDIOS PRESENTS</p>
 
-        <div className="cta-stack">
-          <button type="button" className="btn-primary" onClick={onPlay}>
+        <div className="home-cta-row">
+          <button type="button" className="btn-primary home-play-btn" onClick={onPlay}>
             <Play size={20} fill="currentColor" aria-hidden="true" />
             <span>Play</span>
+          </button>
+
+          <button
+            type="button"
+            className={`btn-shop ${canAffordNewSkin ? 'can-afford' : ''}`}
+            onClick={onOpenShop}
+            aria-label={`Open Skin Shop. Balance: ${hud.totalEnergy.toLocaleString()} Curse Energy`}
+          >
+            <div className="btn-shop-top">
+              <ShoppingBag size={18} aria-hidden="true" />
+              <span>Shop</span>
+            </div>
+            <div className="btn-shop-balance">
+              <img
+                src="/assets/energy-orb.png"
+                alt=""
+                aria-hidden="true"
+                className="icon-img"
+                style={{ width: 15, height: 15 }}
+              />
+              <span>{hud.totalEnergy.toLocaleString()}</span>
+            </div>
+            {canAffordNewSkin && <span className="shop-unlock-dot" aria-hidden="true" />}
           </button>
         </div>
 

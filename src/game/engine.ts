@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AudioEngine } from './audio';
 import { InputController } from './controls';
+import { getSkinById, isValidSkinId, type SkinId } from './skins';
 import type {
   ActivePowerUps,
   ControlAction,
@@ -69,6 +70,9 @@ interface ModelTemplates {
   wallProp: THREE.Group | null;
   runner: THREE.Group | null;
   title3d: THREE.Group | null;
+  skins: Record<SkinId, THREE.Group | null>;
+  shopPedestal: THREE.Group | null;
+  shopLock: THREE.Group | null;
 }
 
 interface PowerUpEntity {
@@ -147,9 +151,33 @@ export class CursePathEngine {
     wallProp: null,
     runner: null,
     title3d: null,
+    skins: {
+      default: null,
+      wraith: null,
+      'crimson-ronin': null,
+      'eclipse-sovereign': null,
+    },
+    shopPedestal: null,
+    shopLock: null,
   };
   private titleGroup: THREE.Group | null = null;
   private titleLight: THREE.PointLight | null = null;
+  private skyPlane: THREE.Mesh | null = null;
+
+  // Interactive 3D Shop Stage (reuses the single WebGL context for 60 FPS mobile!)
+  private shopStageGroup: THREE.Group | null = null;
+  private shopTurnTable: THREE.Group | null = null;
+  private shopPreviewContainer: THREE.Group | null = null;
+  private shopLockMesh: THREE.Group | null = null;
+  private shopKeyLight: THREE.PointLight | null = null;
+  private shopRimLight: THREE.PointLight | null = null;
+  private shopFlashLight: THREE.PointLight | null = null;
+  private shopPreviewSkin: SkinId = 'default';
+  private shopYaw = 0;
+  private shopAutoRotate = true;
+  private shopFlashIntensity = 0;
+  private purchaseFlashId = 0;
+
   private parallaxX = 0;
   private parallaxY = 0;
   private lampLightA!: THREE.PointLight;
@@ -303,11 +331,103 @@ export class CursePathEngine {
   public startNewRun(): void {
     this.audio.unlock();
     this.audio.playUiTap();
+    this.setShopStageVisible(false);
     this.resetRunState();
     this.status = 'playing';
     if (this.titleGroup) this.titleGroup.visible = false;
     if (this.titleLight) this.titleLight.intensity = 0;
     this.emitHud(true);
+  }
+
+  public openShop(): void {
+    if (this.status !== 'title' && this.status !== 'gameover') return;
+    this.audio.unlock();
+    this.audio.playUiTap();
+    this.clearDynamicEntities();
+    this.energy = 0;
+    this.status = 'shop';
+    this.shopPreviewSkin = this.progress.equippedSkin;
+    this.shopYaw = 0;
+    this.shopAutoRotate = true;
+    this.setShopStageVisible(true);
+    this.refreshShopPreviewMesh();
+    this.emitHud(true);
+  }
+
+  public closeShop(): void {
+    if (this.status !== 'shop') return;
+    this.audio.playUiTap();
+    this.setShopStageVisible(false);
+    this.resetPlayerPose();
+    this.status = 'title';
+    if (this.titleGroup) this.titleGroup.visible = true;
+    this.emitHud(true);
+  }
+
+  public selectPreviewSkin(skinId: SkinId): void {
+    if (this.shopPreviewSkin === skinId) return;
+    this.audio.unlock();
+    this.audio.playUiTap();
+    this.shopPreviewSkin = skinId;
+    this.shopYaw = 0;
+    this.shopAutoRotate = true;
+    this.refreshShopPreviewMesh();
+    this.emitHud(true);
+  }
+
+  public rotateShopPreview(deltaRadians: number): void {
+    if (this.status !== 'shop') return;
+    this.shopAutoRotate = false;
+    this.shopYaw += deltaRadians;
+  }
+
+  public resumeShopAutoRotate(): void {
+    this.shopAutoRotate = true;
+  }
+
+  public purchaseSkin(skinId: SkinId): boolean {
+    this.audio.unlock();
+    const def = getSkinById(skinId);
+
+    // Guard against double-spending or negative balances
+    if (this.progress.unlockedSkins.includes(skinId)) {
+      return this.equipSkin(skinId);
+    }
+    if (def.price < 0 || this.progress.totalEnergy < def.price) {
+      this.audio.playInsufficientFunds();
+      return false;
+    }
+
+    this.progress.totalEnergy = Math.max(0, this.progress.totalEnergy - def.price);
+    this.progress.unlockedSkins = [...this.progress.unlockedSkins, skinId];
+    this.progress.equippedSkin = skinId;
+    this.saveProgressToStorage();
+
+    this.applyRunnerSkin(skinId);
+    this.shopPreviewSkin = skinId;
+    this.purchaseFlashId += 1;
+    this.shopFlashIntensity = 24;
+    this.refreshShopPreviewMesh();
+    this.spawnBurst(0, 1.45, 0, def.auraHex, 28);
+    this.audio.playPurchaseSuccess();
+    this.emitHud(true);
+    return true;
+  }
+
+  public equipSkin(skinId: SkinId): boolean {
+    this.audio.unlock();
+    if (!this.progress.unlockedSkins.includes(skinId)) {
+      this.audio.playInsufficientFunds();
+      return false;
+    }
+    this.progress.equippedSkin = skinId;
+    this.saveProgressToStorage();
+    this.applyRunnerSkin(skinId);
+    this.shopPreviewSkin = skinId;
+    this.refreshShopPreviewMesh();
+    this.audio.playEquipSkin();
+    this.emitHud(true);
+    return true;
   }
 
   public pauseGame(): void {
@@ -334,8 +454,10 @@ export class CursePathEngine {
 
   public returnToTitle(): void {
     this.audio.playUiTap();
+    this.setShopStageVisible(false);
     this.clearDynamicEntities();
     this.resetPlayerPose();
+    this.energy = 0;
     this.status = 'title';
     if (this.titleGroup) this.titleGroup.visible = true;
     this.audio.setPlaybackState({
@@ -451,19 +573,29 @@ export class CursePathEngine {
       wallPropModel,
       runnerModel,
       title3dModel,
+      wraithModel,
+      roninModel,
+      sovereignModel,
+      pedestalModel,
+      lockModel,
     ] = await Promise.all([
-      loadTex('/assets/alley-ground.png', 9),
-      loadTex('/assets/alley-wall.png', 9),
-      loadTex('/assets/alley-sky.png', 9),
-      loadGlb('/assets/models/curse-orb.glb', 7),
-      loadGlb('/assets/models/alley-barrier.glb', 7),
-      loadGlb('/assets/models/alley-overhead.glb', 7),
-      loadGlb('/assets/models/alley-blocker.glb', 7),
-      loadGlb('/assets/models/powerup-shield.glb', 7),
-      loadGlb('/assets/models/powerup-magnet.glb', 7),
-      loadGlb('/assets/models/alley-wall-prop.glb', 8),
-      loadGlb('/assets/models/runner.glb', 8),
-      loadGlb('/assets/models/curse-path-title.glb', 8),
+      loadTex('/assets/alley-ground.png', 7),
+      loadTex('/assets/alley-wall.png', 7),
+      loadTex('/assets/alley-sky.png', 7),
+      loadGlb('/assets/models/curse-orb.glb', 5),
+      loadGlb('/assets/models/alley-barrier.glb', 5),
+      loadGlb('/assets/models/alley-overhead.glb', 5),
+      loadGlb('/assets/models/alley-blocker.glb', 5),
+      loadGlb('/assets/models/powerup-shield.glb', 5),
+      loadGlb('/assets/models/powerup-magnet.glb', 5),
+      loadGlb('/assets/models/alley-wall-prop.glb', 6),
+      loadGlb('/assets/models/runner.glb', 6),
+      loadGlb('/assets/models/curse-path-title.glb', 6),
+      loadGlb('/assets/models/skin-1-wraith.glb', 6),
+      loadGlb('/assets/models/skin-2-crimson-ronin.glb', 6),
+      loadGlb('/assets/models/skin-3-eclipse-sovereign.glb', 7),
+      loadGlb('/assets/models/shop-pedestal.glb', 5),
+      loadGlb('/assets/models/shop-lock-emblem.glb', 4),
     ]);
 
     if (this.disposed) return;
@@ -478,6 +610,14 @@ export class CursePathEngine {
       wallProp: wallPropModel,
       runner: runnerModel,
       title3d: title3dModel,
+      skins: {
+        default: runnerModel,
+        wraith: wraithModel,
+        'crimson-ronin': roninModel,
+        'eclipse-sovereign': sovereignModel,
+      },
+      shopPedestal: pedestalModel,
+      shopLock: lockModel,
     };
 
     if (ground) {
@@ -510,6 +650,8 @@ export class CursePathEngine {
     this.scene.add(this.shadowEntity.root);
 
     this.build3DTitleMark();
+    this.buildShopStage();
+    this.shopPreviewSkin = this.progress.equippedSkin;
 
     this.loadProgress = 100;
     this.status = 'title';
@@ -627,6 +769,115 @@ export class CursePathEngine {
     this.titleLight = light;
   }
 
+  private buildShopStage(): void {
+    const stage = new THREE.Group();
+    stage.visible = false;
+
+    const turnTable = new THREE.Group();
+    stage.add(turnTable);
+
+    // Rain-wet stone & glowing rune display pedestal (base Y=0, standing top Y=0.38)
+    if (this.models.shopPedestal) {
+      turnTable.add(this.models.shopPedestal.clone(true));
+    } else {
+      const fallbackPed = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.15, 1.35, 0.38, 24),
+        this.sharedMat.cursedStone
+      );
+      fallbackPed.position.y = 0.19;
+      turnTable.add(fallbackPed);
+    }
+
+    // Container for the currently previewed character skin standing flush on the pedestal dais
+    const previewContainer = new THREE.Group();
+    previewContainer.position.set(0, 0.38, 0);
+    // Skins face -Z by default; rotate PI so they face +Z toward the Shop camera!
+    previewContainer.rotation.y = Math.PI;
+    turnTable.add(previewContainer);
+
+    // Floating 3D dark-metal arcane lock emblem (shown when previewing locked skins)
+    const lockHolder = new THREE.Group();
+    if (this.models.shopLock) {
+      const lm = this.models.shopLock.clone(true);
+      lm.scale.setScalar(0.72);
+      lockHolder.add(lm);
+    }
+    lockHolder.position.set(0, 1.55, 1.12);
+    lockHolder.visible = false;
+    stage.add(lockHolder);
+
+    // Subtle reflective obsidian studio floor beneath the pedestal
+    const studioFloor = new THREE.Mesh(
+      new THREE.CircleGeometry(14, 32),
+      new THREE.MeshStandardMaterial({
+        map: this.groundTex ?? undefined,
+        color: 0x35314d,
+        roughness: 0.22,
+        metalness: 0.28,
+      })
+    );
+    studioFloor.rotation.x = -Math.PI / 2;
+    studioFloor.position.y = -0.01;
+    stage.add(studioFloor);
+
+    // Dedicated dramatic 3-point studio lighting for high-poly skin inspection
+    const keyLight = new THREE.PointLight(0xd8e2ff, 18, 16, 1.3);
+    keyLight.position.set(2.2, 3.6, 3.4);
+    stage.add(keyLight);
+
+    const rimLight = new THREE.PointLight(0xa44dff, 22, 16, 1.3);
+    rimLight.position.set(-2.4, 3.0, -2.6);
+    stage.add(rimLight);
+
+    const flashLight = new THREE.PointLight(0xffd25e, 0, 14, 1.2);
+    flashLight.position.set(0, 2.0, 2.2);
+    stage.add(flashLight);
+
+    this.scene.add(stage);
+    this.shopStageGroup = stage;
+    this.shopTurnTable = turnTable;
+    this.shopPreviewContainer = previewContainer;
+    this.shopLockMesh = lockHolder;
+    this.shopKeyLight = keyLight;
+    this.shopRimLight = rimLight;
+    this.shopFlashLight = flashLight;
+  }
+
+  private setShopStageVisible(visible: boolean): void {
+    if (this.shopStageGroup) this.shopStageGroup.visible = visible;
+    for (const seg of this.segments) {
+      seg.group.visible = !visible;
+    }
+    if (this.runner) this.runner.root.visible = !visible;
+    if (this.shadowEntity) this.shadowEntity.root.visible = !visible;
+    if (this.titleGroup) this.titleGroup.visible = !visible && this.status === 'title';
+    if (this.skyPlane) this.skyPlane.visible = !visible;
+  }
+
+  private refreshShopPreviewMesh(): void {
+    if (!this.shopPreviewContainer) return;
+    while (this.shopPreviewContainer.children.length > 0) {
+      this.shopPreviewContainer.remove(this.shopPreviewContainer.children[0]);
+    }
+
+    const template = this.models.skins[this.shopPreviewSkin] ?? this.models.runner;
+    if (template) {
+      this.shopPreviewContainer.add(template.clone(true));
+    }
+
+    const def = getSkinById(this.shopPreviewSkin);
+    if (this.shopRimLight) {
+      this.shopRimLight.color.setHex(def.auraHex);
+    }
+    if (this.shopKeyLight) {
+      this.shopKeyLight.intensity = 18;
+    }
+    if (this.shopLockMesh) {
+      const locked = !this.progress.unlockedSkins.includes(this.shopPreviewSkin);
+      this.shopLockMesh.visible = locked;
+    }
+  }
+
   private buildSkyBackdrop(): void {
     const skyMat = new THREE.MeshBasicMaterial({
       map: this.skyTex ?? undefined,
@@ -637,6 +888,7 @@ export class CursePathEngine {
     const skyPlane = new THREE.Mesh(new THREE.PlaneGeometry(118, 66), skyMat);
     skyPlane.position.set(0, 21, -118);
     this.scene.add(skyPlane);
+    this.skyPlane = skyPlane;
   }
 
   private buildAlleySegments(): void {
@@ -820,95 +1072,6 @@ export class CursePathEngine {
     const body = new THREE.Group();
     root.add(body);
 
-    let leftArm: THREE.Object3D;
-    let rightArm: THREE.Object3D;
-    let leftLeg: THREE.Object3D;
-    let rightLeg: THREE.Object3D;
-    let cloakTail: THREE.Object3D;
-
-    const glbRunner = this.models.runner ? this.models.runner.clone(true) : null;
-    const glbLeftArm = glbRunner?.getObjectByName('Runner_LeftArm') ?? null;
-    const glbRightArm = glbRunner?.getObjectByName('Runner_RightArm') ?? null;
-    const glbLeftLeg = glbRunner?.getObjectByName('Runner_LeftLeg') ?? null;
-    const glbRightLeg = glbRunner?.getObjectByName('Runner_RightLeg') ?? null;
-    const glbCloakTail = glbRunner?.getObjectByName('Runner_CloakTail') ?? null;
-
-    if (glbRunner && glbLeftArm && glbRightArm && glbLeftLeg && glbRightLeg && glbCloakTail) {
-      body.add(glbRunner);
-      leftArm = glbLeftArm;
-      rightArm = glbRightArm;
-      leftLeg = glbLeftLeg;
-      rightLeg = glbRightLeg;
-      cloakTail = glbCloakTail;
-    } else {
-      const cloakMat = new THREE.MeshStandardMaterial({
-        color: 0x151424,
-        roughness: 0.72,
-        metalness: 0.18,
-      });
-
-      const trimMat = new THREE.MeshStandardMaterial({
-        color: 0x9b4dff,
-        emissive: 0x7b2cff,
-        emissiveIntensity: 1.4,
-        roughness: 0.3,
-      });
-
-      const pantsMat = new THREE.MeshStandardMaterial({
-        color: 0x0d0e17,
-        roughness: 0.8,
-      });
-
-      const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 0.92, 8), cloakMat);
-      torso.position.y = 1.15;
-      body.add(torso);
-
-      const spineTrim = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.74, 0.08), trimMat);
-      spineTrim.position.set(0, 1.15, 0.31);
-      body.add(spineTrim);
-
-      const hood = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.52, 8), cloakMat);
-      hood.position.set(0, 1.82, -0.02);
-      hood.rotation.x = -0.18;
-      body.add(hood);
-
-      const headInner = new THREE.Mesh(
-        new THREE.SphereGeometry(0.21, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0x05030a })
-      );
-      headInner.position.set(0, 1.72, -0.04);
-      body.add(headInner);
-
-      const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.045, 6, 12), trimMat);
-      scarf.rotation.x = Math.PI / 2;
-      scarf.position.set(0, 1.56, 0);
-      body.add(scarf);
-
-      cloakTail = new THREE.Group();
-      cloakTail.position.set(0, 1.38, 0.24);
-      const capeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.95, 0.07), cloakMat);
-      capeMesh.position.set(0, -0.45, 0.08);
-      capeMesh.rotation.x = 0.25;
-      cloakTail.add(capeMesh);
-      body.add(cloakTail);
-
-      const makeLimb = (w: number, h: number, mat: THREE.Material, x: number, y: number): THREE.Group => {
-        const pivot = new THREE.Group();
-        pivot.position.set(x, y, 0);
-        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), mat);
-        mesh.position.y = -h / 2;
-        pivot.add(mesh);
-        return pivot;
-      };
-
-      leftArm = makeLimb(0.15, 0.65, cloakMat, -0.36, 1.46);
-      rightArm = makeLimb(0.15, 0.65, cloakMat, 0.36, 1.46);
-      leftLeg = makeLimb(0.18, 0.76, pantsMat, -0.16, 0.76);
-      rightLeg = makeLimb(0.18, 0.76, pantsMat, 0.16, 0.76);
-
-      body.add(leftArm, rightArm, leftLeg, rightLeg);
-    }
-
     // Shadow Shield energy sphere
     const shieldAura = new THREE.Mesh(
       new THREE.IcosahedronGeometry(1.18, 1),
@@ -971,20 +1134,110 @@ export class CursePathEngine {
     light.position.set(0, 1.4, -0.4);
     root.add(light);
 
-    return {
+    const placeholder = new THREE.Object3D();
+    const rig: RunnerRig = {
       root,
       body,
-      leftArm,
-      rightArm,
-      leftLeg,
-      rightLeg,
-      cloakTail,
+      leftArm: placeholder,
+      rightArm: placeholder,
+      leftLeg: placeholder,
+      rightLeg: placeholder,
+      cloakTail: placeholder,
       shieldAura,
       magnetRing,
       surgeAura,
       shadowBlob,
       light,
     };
+
+    this.runner = rig;
+    this.applyRunnerSkin(this.progress.equippedSkin);
+    return rig;
+  }
+
+  private applyRunnerSkin(skinId: SkinId): void {
+    if (!this.runner) return;
+    const { body } = this.runner;
+
+    // Clear previous skin meshes cleanly
+    while (body.children.length > 0) {
+      body.remove(body.children[0]);
+    }
+
+    const template = this.models.skins[skinId] ?? this.models.runner;
+    const glbRunner = template ? template.clone(true) : null;
+    const glbLeftArm = glbRunner?.getObjectByName('Runner_LeftArm') ?? null;
+    const glbRightArm = glbRunner?.getObjectByName('Runner_RightArm') ?? null;
+    const glbLeftLeg = glbRunner?.getObjectByName('Runner_LeftLeg') ?? null;
+    const glbRightLeg = glbRunner?.getObjectByName('Runner_RightLeg') ?? null;
+    const glbCloakTail = glbRunner?.getObjectByName('Runner_CloakTail') ?? null;
+
+    if (glbRunner && glbLeftArm && glbRightArm && glbLeftLeg && glbRightLeg && glbCloakTail) {
+      body.add(glbRunner);
+      this.runner.leftArm = glbLeftArm;
+      this.runner.rightArm = glbRightArm;
+      this.runner.leftLeg = glbLeftLeg;
+      this.runner.rightLeg = glbRightLeg;
+      this.runner.cloakTail = glbCloakTail;
+      return;
+    }
+
+    // Fallback procedural hooded runner if GLBs are unavailable
+    const cloakMat = new THREE.MeshStandardMaterial({
+      color: 0x151424,
+      roughness: 0.72,
+      metalness: 0.18,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: getSkinById(skinId).auraHex,
+      emissive: getSkinById(skinId).auraHex,
+      emissiveIntensity: 1.4,
+      roughness: 0.3,
+    });
+    const pantsMat = new THREE.MeshStandardMaterial({
+      color: 0x0d0e17,
+      roughness: 0.8,
+    });
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 0.92, 8), cloakMat);
+    torso.position.y = 1.15;
+    body.add(torso);
+    const spineTrim = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.74, 0.08), trimMat);
+    spineTrim.position.set(0, 1.15, 0.31);
+    body.add(spineTrim);
+    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.52, 8), cloakMat);
+    hood.position.set(0, 1.82, -0.02);
+    hood.rotation.x = -0.18;
+    body.add(hood);
+
+    const cloakTail = new THREE.Group();
+    cloakTail.position.set(0, 1.38, 0.24);
+    const capeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.95, 0.07), cloakMat);
+    capeMesh.position.set(0, -0.45, 0.08);
+    capeMesh.rotation.x = 0.25;
+    cloakTail.add(capeMesh);
+    body.add(cloakTail);
+
+    const makeLimb = (w: number, h: number, mat: THREE.Material, x: number, y: number): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(x, y, 0);
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), mat);
+      mesh.position.y = -h / 2;
+      pivot.add(mesh);
+      return pivot;
+    };
+
+    const leftArm = makeLimb(0.15, 0.65, cloakMat, -0.36, 1.46);
+    const rightArm = makeLimb(0.15, 0.65, cloakMat, 0.36, 1.46);
+    const leftLeg = makeLimb(0.18, 0.76, pantsMat, -0.16, 0.76);
+    const rightLeg = makeLimb(0.18, 0.76, pantsMat, 0.16, 0.76);
+    body.add(leftArm, rightArm, leftLeg, rightLeg);
+
+    this.runner.leftArm = leftArm;
+    this.runner.rightArm = rightArm;
+    this.runner.leftLeg = leftLeg;
+    this.runner.rightLeg = rightLeg;
+    this.runner.cloakTail = cloakTail;
   }
 
   private buildShadowEntity(): ShadowEntityRig {
@@ -1420,6 +1673,7 @@ export class CursePathEngine {
     if (action === 'pause') {
       if (this.status === 'playing') this.pauseGame();
       else if (this.status === 'paused') this.resumeGame();
+      else if (this.status === 'shop') this.closeShop();
       return;
     }
 
@@ -1493,12 +1747,69 @@ export class CursePathEngine {
 
     if (this.status === 'title' || this.status === 'gameover') {
       this.updateTitleBackdrop(dt);
+    } else if (this.status === 'shop') {
+      this.updateShopShowcase(dt);
     } else if (this.status === 'playing') {
       this.updateGameplay(dt, nowMs);
     }
 
     this.renderer.render(this.scene, this.camera);
   };
+
+  private updateShopShowcase(dt: number): void {
+    this.updateRain(dt, 2.4);
+    this.updateParticles(dt);
+
+    const aspect = this.camera.aspect || 1;
+    const isPortrait = aspect < 0.85;
+    // Frame the pedestal & skin slightly above vertical center on mobile so bottom drawer cards never overlap!
+    const targetCamZ = isPortrait ? 5.25 : 4.25;
+    const targetCamY = isPortrait ? 1.88 : 1.72;
+    const targetLookY = isPortrait ? 0.72 : 1.12;
+
+    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, isPortrait ? 48 : 44, dt * 6);
+    this.camera.updateProjectionMatrix();
+    this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, 0, dt * 7);
+    this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, targetCamY, dt * 7);
+    this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, targetCamZ, dt * 7);
+    this.camera.lookAt(0, targetLookY, 0);
+
+    if (this.shopAutoRotate) {
+      this.shopYaw += dt * 0.58;
+    }
+
+    if (this.shopTurnTable) {
+      this.shopTurnTable.rotation.y = THREE.MathUtils.lerp(
+        this.shopTurnTable.rotation.y,
+        this.shopYaw,
+        Math.min(1, dt * 12)
+      );
+    }
+
+    // Subtle heroic idle breathing & cloak sway on the previewed skin
+    if (this.shopPreviewContainer) {
+      this.shopPreviewContainer.position.y = 0.38 + Math.sin(this.elapsed * 2.4) * 0.015;
+      const cape = this.shopPreviewContainer.getObjectByName('Runner_CloakTail');
+      if (cape) {
+        cape.rotation.x = 0.08 + Math.sin(this.elapsed * 2.8) * 0.07;
+      }
+    }
+
+    // Hovering arcane 3D lock crest when previewing locked skins
+    if (this.shopLockMesh && this.shopLockMesh.visible) {
+      this.shopLockMesh.position.y = 1.52 + Math.sin(this.elapsed * 3.2) * 0.07;
+      this.shopLockMesh.rotation.y = Math.sin(this.elapsed * 1.4) * 0.28;
+    }
+
+    // Emissive celebration flash decay on purchase
+    if (this.shopFlashLight) {
+      this.shopFlashIntensity = Math.max(0, this.shopFlashIntensity - dt * 36);
+      this.shopFlashLight.intensity = this.shopFlashIntensity;
+    }
+
+    // Deep midnight shop atmosphere
+    this.fog.color.lerp(new THREE.Color(0x070512), dt * 4);
+  }
 
   private updateTitleBackdrop(dt: number): void {
     const idleSpeed = this.status === 'title' ? 7.5 : 1.4;
@@ -1994,8 +2305,9 @@ export class CursePathEngine {
       this.runner.light.color.setHex(0x3ef5ff);
       this.runner.light.intensity = 6.5;
     } else {
-      this.runner.light.color.setHex(0x9b4dff);
-      this.runner.light.intensity = 4.2;
+      const equippedAura = getSkinById(this.progress.equippedSkin).auraHex;
+      this.runner.light.color.setHex(equippedAura);
+      this.runner.light.intensity = 4.6;
     }
 
     // Invulnerability flicker after shield break / stumble
@@ -2187,13 +2499,14 @@ export class CursePathEngine {
       this.lastHudEmitMs = performance.now();
     }
     const speedRatio = Math.max(0, Math.min(1, (this.speed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED)));
+    const liveRunEnergy = this.status === 'playing' || this.status === 'paused' ? this.energy : 0;
     this.onHudUpdate({
       status: this.status,
       score: Math.floor(this.score),
       distance: Math.floor(this.distance),
       energy: this.energy,
       highScore: Math.max(this.progress.highScore, Math.floor(this.score)),
-      totalEnergy: this.progress.totalEnergy + (this.status === 'gameover' ? 0 : this.energy),
+      totalEnergy: this.progress.totalEnergy + liveRunEnergy,
       multiplier: this.getCurrentMultiplier(),
       speed: Math.round(this.speed * 10) / 10,
       speedRatio,
@@ -2207,6 +2520,10 @@ export class CursePathEngine {
       newBest: this.newBest,
       loadProgress: this.loadProgress,
       lastEvent: this.lastEvent,
+      unlockedSkins: [...this.progress.unlockedSkins],
+      equippedSkin: this.progress.equippedSkin,
+      previewSkin: this.shopPreviewSkin,
+      purchaseFlashId: this.purchaseFlashId,
     });
   }
 
@@ -2215,17 +2532,38 @@ export class CursePathEngine {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<PersistedProgress>;
+        const rawUnlocked = Array.isArray(parsed.unlockedSkins)
+          ? parsed.unlockedSkins.filter(isValidSkinId)
+          : [];
+        const unlockedSet = new Set<SkinId>(['default', ...rawUnlocked]);
+        const unlockedSkins = Array.from(unlockedSet);
+        const equippedSkin =
+          isValidSkinId(parsed.equippedSkin) && unlockedSet.has(parsed.equippedSkin)
+            ? parsed.equippedSkin
+            : 'default';
+
         return {
-          highScore: typeof parsed.highScore === 'number' ? parsed.highScore : 0,
-          totalEnergy: typeof parsed.totalEnergy === 'number' ? parsed.totalEnergy : 0,
-          runsPlayed: typeof parsed.runsPlayed === 'number' ? parsed.runsPlayed : 0,
+          highScore: typeof parsed.highScore === 'number' && parsed.highScore >= 0 ? parsed.highScore : 0,
+          totalEnergy:
+            typeof parsed.totalEnergy === 'number' && parsed.totalEnergy >= 0 ? parsed.totalEnergy : 0,
+          runsPlayed:
+            typeof parsed.runsPlayed === 'number' && parsed.runsPlayed >= 0 ? parsed.runsPlayed : 0,
           muted: Boolean(parsed.muted),
+          unlockedSkins,
+          equippedSkin,
         };
       }
     } catch {
       // Ignore storage quota or private-mode access errors
     }
-    return { highScore: 0, totalEnergy: 0, runsPlayed: 0, muted: false };
+    return {
+      highScore: 0,
+      totalEnergy: 0,
+      runsPlayed: 0,
+      muted: false,
+      unlockedSkins: ['default'],
+      equippedSkin: 'default',
+    };
   }
 
   private saveProgressToStorage(): void {
