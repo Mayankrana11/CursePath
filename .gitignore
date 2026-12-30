@@ -6,6 +6,7 @@ dist/
 dist-ssr/
 .vite/
 *.tsbuildinfo
+*.apk
 
 # Logs
 logs/

@@ -7,15 +7,20 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "cap:sync": "npm run build && npx cap sync android",
+    "android:apk": "npm run cap:sync && powershell -NoProfile -Command \"$env:JAVA_HOME='C:\\Program Files\\Java\\jdk-23'; $env:ANDROID_HOME=(Join-Path $env:LOCALAPPDATA 'Android\\Sdk'); Push-Location android; .\\gradlew.bat assembleRelease --no-daemon; $code=$LASTEXITCODE; Pop-Location; if ($code -ne 0) { exit $code }; Copy-Item android\\app\\build\\outputs\\apk\\release\\app-release.apk 'Curse Path.apk' -Force\""
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.188.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
